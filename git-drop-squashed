@@ -1,12 +1,48 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+show_help() {
+    cat << EOF
+git-drop-squashed - Clean up feature branches after squash merges
+
+USAGE:
+    git drop-squashed --squash-ref <commit> [OPTIONS]
+
+REQUIRED:
+    --squash-ref <commit>    The squash merge commit to rebase onto
+
+OPTIONS:
+    --branch <branch>        Branch to clean up (default: current branch)
+    -h, --help              Show this help message
+
+EXAMPLES:
+    # Clean current branch, rebase onto squash commit
+    git drop-squashed --squash-ref abc123
+
+    # Clean specific branch
+    git drop-squashed --squash-ref abc123 --branch feature
+
+    # If you need newer commits after cleanup, rebase again
+    git drop-squashed --squash-ref abc123
+    git rebase main
+
+DESCRIPTION:
+    Reads commit titles from the squash merge commit, finds matching commits
+    in your feature branch, and rebases onto the squash commit while dropping
+    those duplicates.
+EOF
+}
+
 # Parse arguments
 BRANCH=""
-SQUASH_COMMIT="main"
+SQUASH_COMMIT=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
         --branch)
             if [[ -z "${2:-}" ]]; then
                 echo "Error: --branch requires an argument" >&2
@@ -25,11 +61,18 @@ while [[ $# -gt 0 ]]; do
             ;;
         *)
             echo "Error: Unknown option: $1" >&2
-            echo "Usage: $0 [--branch <branch>] [--squash-ref <commit-ref>]" >&2
+            echo "Run with --help for usage information" >&2
             exit 1
             ;;
     esac
 done
+
+# Verify --squash-ref is provided
+if [[ -z "$SQUASH_COMMIT" ]]; then
+    echo "Error: --squash-ref is required" >&2
+    echo "Run with --help for usage information" >&2
+    exit 1
+fi
 
 # Verify we're in a git repository
 if ! git rev-parse --git-dir &>/dev/null; then
@@ -69,12 +112,6 @@ if ! SQUASH_COMMIT=$(git rev-parse --verify "$SQUASH_COMMIT" 2>/dev/null); then
     exit 1
 fi
 
-# Verify main branch exists
-if ! git rev-parse --verify main &>/dev/null; then
-    echo "Error: 'main' branch does not exist" >&2
-    exit 1
-fi
-
 # Store original branch
 ORIGINAL_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 
@@ -106,7 +143,7 @@ trap "rm -f '$REBASE_TODO'" EXIT
 declare -A PATTERN_MATCHES
 
 # Build the rebase todo list
-if ! git rev-list --reverse --format='%H %s' main..HEAD | grep -v '^commit ' | while IFS=' ' read -r HASH TITLE_REST; do
+if ! git rev-list --reverse --format='%H %s' "$SQUASH_COMMIT"..HEAD | grep -v '^commit ' | while IFS=' ' read -r HASH TITLE_REST; do
     # Get the full subject line (everything after the hash)
     SUBJECT=$(git log -1 --format='%s' "$HASH")
     
@@ -138,7 +175,7 @@ fi
 
 # Check if there are any commits to rebase
 if [[ ! -s "$REBASE_TODO" ]]; then
-    echo "No commits to rebase on $BRANCH (already up to date with main)" >&2
+    echo "No commits to rebase on $BRANCH (already up to date with squash commit)" >&2
     exit 0
 fi
 
@@ -159,7 +196,7 @@ fi
 echo ""
 echo "==== REBASE PREVIEW ===="
 echo "Branch: $BRANCH"
-echo "Base: main"
+echo "Rebase onto: $SQUASH_COMMIT"
 echo ""
 cat "$REBASE_TODO"
 echo ""
@@ -179,11 +216,11 @@ if [[ ! $REPLY =~ ^[Yy]$ ]]; then
 fi
 
 # Perform the rebase non-interactively
-if ! GIT_SEQUENCE_EDITOR="cat '$REBASE_TODO' >" git rebase -i main; then
+if ! GIT_SEQUENCE_EDITOR="cat '$REBASE_TODO' >" git rebase -i "$SQUASH_COMMIT"; then
     echo "Error: Rebase failed. You may need to resolve conflicts manually." >&2
     echo "Run 'git rebase --abort' to cancel, or resolve conflicts and 'git rebase --continue'" >&2
     exit 1
 fi
 
-echo "Successfully rebased $BRANCH onto main with squashed commits dropped"
+echo "Successfully rebased $BRANCH onto squash commit with duplicates dropped"
 
